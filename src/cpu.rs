@@ -1,3 +1,8 @@
+/*
+Most of this file is coming from:
+ http://obelisk.me.uk/6502/reference.html
+ http://wiki.nesdev.com/w/index.php/NES_reference_guide#Emulation_reference
+*/
 use memory::Mem;
 use memory::Memory;
 use ppu;
