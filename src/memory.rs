@@ -42,10 +42,12 @@ pub trait Memory {
   }
 
   fn writew(&mut self, addr: u16, val: u16) {
-    let low: u8 = (val | 0xff) as u8;
-    let high: u8 = (val >> 8 | 0xff) as u8;
+    let low: u8 = (val & 0xff) as u8;
+    let high: u8 = (val >> 8 & 0xff) as u8;
     self.writeb(addr, low);
-    self.writeb(addr + 1, high)
+    self.writeb(addr + 1, high);
+    let res = self.loadw(addr);
+    assert!(res == val, "wrong value was written {} {}", res, val)
   }
 }
 

@@ -34,13 +34,30 @@ pub struct Rom {
   header: Header,
 
   // prg_rom is the actual program to be run
-  prg_rom: Vec<u8>,
+  pub prg_rom: Vec<u8>,
 
   // chr_rom holds misc data used by the executable program, sprits etc
-  chr_rom: Vec<u8>,
+  pub chr_rom: Vec<u8>,
 }
 
 impl Rom {
+  pub fn new_empty() -> Rom {
+  	Rom{
+  	  header: Header{
+        nes: [0,0,0,0],
+        prg_rom_size: 0,
+        chr_rom_size: 0,
+        flag6: 0,
+        flag7: 0,
+        prg_ram_size: 0,
+        flag9: 0,
+        flag10: 0,
+        zero: [0,0,0,0,0],
+      },
+      prg_rom: vec![0; 16384],
+      chr_rom: vec![0; 8192],
+  	}
+  }
   pub fn load(r: &mut Read) -> Result<Rom, RomLoadError> {
     match Header::new(r) {
       Ok(header) => {

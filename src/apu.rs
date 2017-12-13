@@ -9,7 +9,7 @@ impl Apu {
     Apu{}
   }
 
-  pub fn step(&mut self, cycles: u8) {
+  pub fn step(&mut self, cycles: u64) {
   	
   }
 }

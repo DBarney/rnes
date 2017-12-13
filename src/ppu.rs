@@ -15,7 +15,7 @@ impl Ppu {
   	Ppu{}
   }
   
-  pub fn step(&mut self, cycles: u8) -> PpuResult {
+  pub fn step(&mut self, cycles: u64) -> PpuResult {
   	PpuResult::Nop
   }
 

@@ -12,6 +12,7 @@ macro_rules! match_read {
     match $in {
       $( $( $code => {
       	let v = $this.$load();
+      	println!("{} => {}",v,stringify!($fun));
       	$this.$fun(v);
       	$this.cycles += $cycle;
       	return;
@@ -20,12 +21,29 @@ macro_rules! match_read {
     };
   )
 }
-macro_rules! match_write {
+macro_rules! match_read_write {
   ($this:ident, $in:expr, { $( $fun:ident; [ $($code:pat => $store:ident = $load:ident; $cycle:expr),+ ] ),+ }) => (
     match $in {
       $( $( $code => {
-      	let v: u16 = $this.$load() as u16;
-      	let res: u16 = $this.$fun(v);
+      	let v = $this.$load();
+      	print!("{} => {}",v,stringify!($fun));
+      	let res = $this.$fun(v);
+      	println!(" => {}",res);
+      	$this.$store(res);
+      	$this.cycles += $cycle;
+      	return;
+      } )* )*
+      a => {}
+    };
+  )
+}
+macro_rules! match_write {
+  ($this:ident, $in:expr, { $( $fun:ident; [ $($code:pat => $store:ident; $cycle:expr),+ ] ),+ }) => (
+    match $in {
+      $( $( $code => {
+        print!("{}",stringify!($fun));
+      	let res = $this.$fun();
+      	println!(" => {}",res);
       	$this.$store(res);
       	$this.cycles += $cycle;
       	return;
@@ -58,7 +76,7 @@ pub struct Cpu {
   flags: u8,
   pc:    u16,
 
-  cycles: u8,
+  cycles: u64,
 }
 
 impl Cpu {
@@ -75,6 +93,19 @@ impl Cpu {
       cycles: 0,
     }
   }
+  // flag helpers
+  fn set_flag(&mut self, flag: u8, set: bool) {
+  	if set {
+  		self.flags |= flag
+  	} else {
+  		self.flags &= !flag
+  	}
+  }
+
+  fn get_flag(&mut self, flag: u8) -> bool {
+  	self.flags & flag == flag
+  }
+  
   // the most basic memory access functions
   fn loadb(&mut self, addr: u16) -> u8 {
   	self.memory.loadb(addr)
@@ -84,11 +115,10 @@ impl Cpu {
   }
 
   fn loadw(&mut self, addr: u16) -> u16 {
-  	self.loadb(addr) as u16 | ((self.loadb(addr + 1) as u16) << 8)
+    self.memory.loadw(addr)
   }
   fn writew(&mut self, addr: u16, val: u16) {
-  	self.writeb(addr, val as u8);
-  	self.writeb((addr + 1) >> 8, (val >> 8) as u8)
+    self.memory.writew(addr, val)
   }
 
   fn loadw_zp(&mut self, addr: u8) -> u16 {
@@ -111,117 +141,330 @@ impl Cpu {
   
   // highest order memory load functions
   fn lac(&self) -> u8 { self.a }
-  fn sac(&mut self, val: u16) { self.a = val as u8 }
+  fn sac(&mut self, val: u8) { self.a = val }
 
-  fn lim(&mut self) -> u16 { self.pc_bump_loadb() as u16}
+  fn lim(&mut self) -> u8 { self.pc_bump_loadb() }
   // no store because we can't change the rom
 
-  fn lz(&mut self) -> u16 { let addr = self.pc_bump_loadb() as u16; self.loadb(addr) as u16 }
-  fn sz(&mut self, val: u16) { let addr = self.pc_bump_loadb() as u16; self.writeb(addr as u16, val as u8)}
+  fn lz(&mut self) -> u8 { let addr = self.pc_bump_loadb() as u16; self.loadb(addr) }
+  fn sz(&mut self, val: u8) { let addr = self.pc_bump_loadb() as u16; self.writeb(addr as u16, val) }
   
-  fn lzx(&mut self) -> u16 { self.x as u16 + self.lz() }
-  fn szx(&mut self, val: u16) { let addr = self.pc_bump_loadb() as u16 + self.x as u16; self.writeb(addr as u16, val as u8)}
+  fn lzx(&mut self) -> u8 { let addr = self.pc_bump_loadb() + self.x; self.loadb(addr as u16) }
+  fn szx(&mut self, val: u8) { let addr = self.pc_bump_loadb() + self.x; self.writeb(addr as u16, val) }
   
-  fn lzy(&mut self) -> u16 { self.y as u16 + self.lz() }
-  fn szy(&mut self, val: u16) { let addr = self.pc_bump_loadb() as u16 + self.y as u16; self.writeb(addr as u16, val as u8)}
-  
-  fn lr(&mut self) -> u16 { self.pc as u16 + self.pc_bump_loadb() as u16 }
-  fn sr(&mut self, val: u16) { let addr = self.pc as u16 + self.pc_bump_loadb() as u16; self.writeb(addr, val as u8)}
-  
-  fn la(&mut self) -> u16 { self.pc_bump_loadw() }
-  fn sa(&mut self, val: u16) { let addr = self.pc_bump_loadw(); self.writew(addr, val) }
+  fn lzy(&mut self) -> u8 { let addr = self.pc_bump_loadb() + self.y; self.loadb(addr as u16) }
+  fn szy(&mut self, val: u8) { let addr = self.pc_bump_loadb() + self.y; self.writeb(addr as u16, val) }
 
-  fn lax(&mut self) -> u16 { self.x as u16 + self.la() }
-  fn sax(&mut self, val: u16) { let addr = self.x as u16 + self.pc_bump_loadw(); self.writew(addr, val) }
+  // only used by branch instructions.
+  fn lr(&mut self) -> u8 { self.pc_bump_loadb() } //TODO: fix this
+  fn sr(&mut self, val: u8) { let addr = self.pc + self.pc_bump_loadb() as u16; self.writeb(addr, val) }
   
-  fn lay(&mut self) -> u16 { self.y as u16 + self.la() }
-  fn say(&mut self, val: u16) { let addr = self.y as u16 + self.pc_bump_loadw(); self.writew(addr, val) }
+  fn la(&mut self) -> u8 { let addr = self.pc_bump_loadw(); self.loadb(addr) }
+  fn sa(&mut self, val: u8) { let addr = self.pc_bump_loadw(); self.writeb(addr, val) }
+
+  fn lax(&mut self) -> u8 { let addr = self.pc_bump_loadw() + self.x as u16; self.loadb(addr) }
+  fn sax(&mut self, val: u8) { let addr = self.pc_bump_loadw() + self.x as u16; self.writeb(addr, val) }
   
-  fn li(&mut self) -> u16 { self.pc_bump_loadw() }
+  fn lay(&mut self) -> u8 { let addr = self.pc_bump_loadw() + self.y as u16; self.loadb(addr)  }
+  fn say(&mut self, val: u8) { let addr = self.pc_bump_loadw() + self.y as u16; self.writeb(addr, val) }
+
+  // only used by jmp
+  fn li(&mut self) -> u16 { let addr = self.pc_bump_loadw(); self.loadw(addr) }
   // no store needed
 
   // double check the as u8 as u16 stuff
-  fn _ix(&mut self) -> u16 { let addr = self.x + (self.pc_bump_loadw() as u8); self.loadw_zp(addr) }
-  fn lix(&mut self) -> u16 { let addr = self._ix(); self.loadw_zp(addr as u8) }
-  fn six(&mut self, val: u16) { let addr = self._ix() as u8; self.writew_zp(addr, val) }
+  fn _ix(&mut self) -> u8 { let addr = self.x + self.pc_bump_loadb(); self.loadw_zp(addr) as u8}
+  fn lix(&mut self) -> u8 { let addr = self._ix(); self.loadb(addr as u16) }
+  fn six(&mut self, val: u8) { let addr = self._ix(); self.writeb(addr as u16, val) }
 
-  fn _iy(&mut self) -> u16 { let addr = self.pc_bump_loadw() as u8; self.y as u16 + self.loadw_zp(addr) }
-  fn liy(&mut self) -> u16 { let addr = self._iy() as u8; self.loadw_zp(addr) }
-  fn siy(&mut self, val: u16) { let addr = self._iy() as u8; self.writew_zp(addr, val) }
+  fn _iy(&mut self) -> u8 { let addr = self.pc_bump_loadb(); self.y + self.loadw_zp(addr) as u8 }
+  fn liy(&mut self) -> u8 { let addr = self._iy(); self.loadb(addr as u16) }
+  fn siy(&mut self, val: u8) { let addr = self._iy(); self.writeb(addr as u16, val) }
 
+  // stack operations
+  fn pushw(&mut self, val: u16) {
+    let addr = self.s as u16;
+  	self.writew(addr, val);
+  	self.s -= 2;
+  }
 
+  fn pushb(&mut self, val: u8) {
+  	let addr = self.s as u16;
+  	self.writeb(addr, val);
+  	self.s -= 1;
+  }
+
+  fn peekw(&mut self) -> u16 {
+    let addr = self.s as u16;
+  	self.loadw(addr)
+  }
+
+  fn peekb(&mut self) -> u8 {
+  	let addr = self.s as u16;
+  	self.loadb(addr)
+  }
+
+  fn popw(&mut self) -> u16 {
+  	self.s += 2;
+  	self.peekw()
+  }
+
+  fn popb(&mut self) -> u8 {
+  	self.s += 1;
+  	self.peekb()
+  }
+
+  // instruction helpers
+  fn setzn(&mut self, val: u8) {
+    self.set_flag(ZERO_FLAG, val == 0);
+    self.set_flag(NEGATIVE_FLAG, val > 0x80);
+  }
 
   // instruction implementation
-  fn adc(&mut self, val: u16) {}
-  fn and(&mut self, val: u16) {}
-  fn asl(&mut self, val: u16) -> u16 { 0 }
-  fn bcc(&mut self, val: u16) {}
-  fn bcs(&mut self, val: u16) {}
-  fn beq(&mut self, val: u16) {}
-  fn bit(&mut self, val: u16) {}
-  fn bmi(&mut self, val: u16) {}
-  fn bne(&mut self, val: u16) {}
-  fn bpl(&mut self, val: u16) {}
-/*
-The BRK instruction forces the generation of an interrupt request. 
-The program counter and processor status are pushed on the stack then
-the IRQ interrupt vector at $FFFE/F is loaded into the PC and the
-break flag in the status set to one.
+  fn adc(&mut self, val: u8) {
+  	let mut res: u16 = self.a as u16;
+  	res +=  val as u16;
+  	if self.get_flag(CARRY_FLAG) {
+  		res += 1
+  	}
+  	self.set_flag(CARRY_FLAG, res & 0x100 == 0x100);
+  	// don't know about the overflow flag
+  	self.a = res as u8;
+  	self.setzn(res as u8)
+  }
+  fn and(&mut self, val: u8) {
+	let res = self.a & val;
+	self.a = res;
+  	self.setzn(res)
+  }
+  fn asl(&mut self, val: u8) -> u8 {
+    let res: u16 = (val as u16) << 1;
+    self.set_flag(CARRY_FLAG, res & 0x100 == 0x100);
+    self.setzn(res as u8);
+    res as u8
+  }
+  fn bcc(&mut self, val: u8) {
+  	if !self.get_flag(CARRY_FLAG) {
+  		self.pc += val as u16
+  	}
+  }
+  fn bcs(&mut self, val: u8) {
+  	if self.get_flag(CARRY_FLAG) {
+  		self.pc += val as u16
+  	}
+  }
+  fn beq(&mut self, val: u8) {
+  	if self.get_flag(ZERO_FLAG) {
+  		self.pc += val as u16
+  	}
+  }
+  fn bit(&mut self, val: u8) {
+    let res = self.a & val;
+    self.set_flag(ZERO_FLAG, res == 0);
+    self.set_flag(OVERFLOW_FLAG, res & 0x40 == 0x40);
+    self.set_flag(NEGATIVE_FLAG, res & 0x80 == 0x80);
+  }
+  fn bmi(&mut self, val: u8) {
+    if self.get_flag(NEGATIVE_FLAG) {
+      self.pc += val as u16
+    }
+  }
+  fn bne(&mut self, val: u8) {
+    if !self.get_flag(ZERO_FLAG) {
+      self.pc += val as u16
+    }
+  }
+  fn bpl(&mut self, val: u8) {
+    if self.get_flag(ZERO_FLAG) {
+      self.pc += val as u16
+    }
+  }
+  fn brk(&mut self) {
+    let pc = self.pc;
+    let flags = self.flags;
+    self.pushw(pc);
+    self.pushb(flags);
 
-	Carry Flag			Not affected
-	Zero Flag			Not affected
-	Interrupt Disable	Not affected
-	Decimal Mode Flag	Not affected
-	Break Command		Set to 1
-	Overflow Flag		Not affected
-	Negative Flag		Not affected
-*/
-  fn brk(&mut self) {}
-  fn bvc(&mut self, val: u16) {}
-  fn bvs(&mut self, val: u16) {}
-  fn clc(&mut self) {}
-  fn cld(&mut self) {}
-  fn cli(&mut self) {}
-  fn clv(&mut self) {}
-  fn cmp(&mut self, val: u16) {}
-  fn cpx(&mut self, val: u16) {}
-  fn cpy(&mut self, val: u16) {}
-  fn dec(&mut self, val: u16) -> u16 { 0 }
-  fn dex(&mut self) {}
-  fn dey(&mut self) {}
-  fn eor(&mut self, val: u16) {}
-  fn inc(&mut self, val: u16) -> u16 { 0 }
-  fn inx(&mut self) {}
-  fn iny(&mut self) {}
-  fn jmp(&mut self, val: u16) {}
-  fn jsr(&mut self, val: u16) {}
-  fn lda(&mut self, val: u16) {}
-  fn ldx(&mut self, val: u16) {}
-  fn ldy(&mut self, val: u16) {}
-  fn lsr(&mut self, val: u16) -> u16 { 0 }
-  fn nop(&mut self, val: u16) {}
-  fn ora(&mut self, val: u16) {}
-  fn pha(&mut self) {}
-  fn php(&mut self) {}
-  fn pla(&mut self) {}
-  fn plp(&mut self) {}
-  fn rol(&mut self, val: u16) -> u16 { 0 }
-  fn ror(&mut self, val: u16) -> u16 { 0 }
-  fn rti(&mut self) {}
-  fn rts(&mut self) {}
-  fn sbc(&mut self, val: u16) {}
-  fn sec(&mut self) {}
-  fn sed(&mut self) {}
-  fn sei(&mut self) {}
-  fn sta(&mut self, val: u16) -> u16 { 0 }
-  fn stx(&mut self, val: u16) -> u16 { 0 }
-  fn sty(&mut self, val: u16) -> u16 { 0 }
-  fn tax(&mut self) {}
-  fn tay(&mut self) {}
-  fn tsx(&mut self) {}
-  fn txa(&mut self) {}
-  fn txs(&mut self) {}
-  fn tya(&mut self) {}
+	let addr = self.loadw(BRK_ADDRESS);
+	self.pc = addr;
+    self.set_flag(BREAK_FLAG, true);
+  }
+  fn bvc(&mut self, val: u8) {
+  	if !self.get_flag(OVERFLOW_FLAG) {
+  		self.pc += val as u16
+  	}
+  }
+  fn bvs(&mut self, val: u8) {
+  	if self.get_flag(OVERFLOW_FLAG) {
+  		self.pc += val as u16
+  	}
+  }
+  fn clc(&mut self) { self.set_flag(CARRY_FLAG, false) }
+  fn cld(&mut self) { self.set_flag(DECIMAL_FLAG, false) }
+  fn cli(&mut self) { self.set_flag(IRQ_FLAG, false) }
+  fn clv(&mut self) { self.set_flag(OVERFLOW_FLAG, false) }
+  fn _cmp(&mut self, x: u8, y :u8) {
+  	let res = x as u16 - y as u16;
+  	self.set_flag(CARRY_FLAG, (res & 0x100) == 0);
+  	self.setzn(res as u8);
+  }
+  fn cmp(&mut self, val: u8) {
+  	let a = self.a;
+  	self._cmp(a, val);
+  }
+  fn cpx(&mut self, val: u8) {
+  	let x = self.x;
+  	self._cmp(x, val);
+  }
+  fn cpy(&mut self, val: u8) {
+  	let y = self.y;
+  	self._cmp(y, val);
+  }
+  fn dec(&mut self, val: u8) -> u8 {
+    let res = val - 1;
+    self.setzn(res);
+    res
+  }
+  fn dex(&mut self) {
+    let x = self.x;
+    self.x = self.dec(x);
+  }
+  fn dey(&mut self) {
+    let y = self.y;
+    self.y = self.dec(y);
+  }
+  fn eor(&mut self, val: u8) {
+  	let res = self.a ^ val;
+  	self.setzn(res);
+  }
+  fn inc(&mut self, val: u8) -> u8 {
+    let res = val + 1;
+    self.setzn(res);
+    res
+  }
+  fn inx(&mut self) {
+    let x = self.x;
+    self.x = self.inc(x);
+  }
+  fn iny(&mut self) {
+    let y = self.y;
+    self.y = self.inc(y);
+  }
+  fn jmp(&mut self, val: u16) { // jmp takes a u16
+  	self.pc = val
+  }
+  fn jsr(&mut self, val: u16) {
+    let pc = self.pc - 1;
+    self.pushw(pc);
+    self.pc = val
+  }
+  fn lda(&mut self, val: u8) {
+    self.a = val;
+    self.setzn(val);
+  }
+  fn ldx(&mut self, val: u8) {
+    self.x = val;
+    self.setzn(val);
+  }
+  fn ldy(&mut self, val: u8) {
+    self.y = val;
+    self.setzn(val);
+  }
+  fn lsr(&mut self, val: u8) -> u8 {
+    let res = val >> 1;
+    self.set_flag(CARRY_FLAG, val & 1 == 1);
+    self.setzn(res);
+    res
+  }
+  fn nop(&mut self, val: u8) { } // left intentionally blank
+  fn ora(&mut self, val: u8) {
+  	let res = self.a | val;
+  	self.setzn(res);
+  }
+  fn pha(&mut self) {
+    let a = self.a;
+    self.pushb(a);
+  }
+  fn php(&mut self) {
+    let flags = self.flags;
+    self.pushb(flags);
+  }
+  fn pla(&mut self) {
+  	self.a = self.popb()
+  }
+  fn plp(&mut self) {
+  	self.flags = self.popb()
+  }
+  fn rol(&mut self, val: u8) -> u8 {
+    let mut res = val << 1;
+    if self.get_flag(CARRY_FLAG) {
+    	res |= 1;
+    }
+    self.set_flag(CARRY_FLAG,res & 0x80 == 0x80);
+    self.setzn(res);
+    res
+  }
+  fn ror(&mut self, val: u8) -> u8 {
+    let mut res = val >> 1;
+    if self.get_flag(CARRY_FLAG) {
+    	res |= 0x80;
+    }
+    self.set_flag(CARRY_FLAG,res & 0x01 == 0x01);
+    self.setzn(res);
+    res
+  }
+  fn rti(&mut self) {
+    self.flags = self.popb();
+    self.pc = self.popw();
+  }
+  fn rts(&mut self) {
+  	self.pc = self.popw() - 1;
+  }
+  fn sbc(&mut self, val: u8) {
+    let mut res = self.a - val;
+    if self.get_flag(CARRY_FLAG) {
+    	res -= 1;
+    }
+    self.set_flag(CARRY_FLAG, res & 0x100 == 0 );
+    // don't know about the overflow flag
+    self.a = res;
+    self.setzn(res);
+  }
+  fn sec(&mut self) { self.set_flag(CARRY_FLAG, true) }
+  fn sed(&mut self) { self.set_flag(DECIMAL_FLAG, true) }
+  fn sei(&mut self) { self.set_flag(IRQ_FLAG, true) }
+  fn sta(&mut self) -> u8 { self.a }
+  fn stx(&mut self) -> u8 { self.x }
+  fn sty(&mut self) -> u8 { self.y }
+  fn tax(&mut self) {
+    let a = self.a;
+  	self.x = a;
+  	self.setzn(a)
+  }
+  fn tay(&mut self) {
+    let a = self.a;
+  	self.y = a;
+  	self.setzn(a)
+  }
+  fn tsx(&mut self) {
+  	let val = self.popb();
+  	self.x = val;
+  	self.setzn(val);
+  }
+  fn txa(&mut self) {
+  	let x = self.x;
+  	self.a = x;
+  	self.setzn(x);
+  }
+  fn txs(&mut self) {
+  	let x = self.x;
+  	self.pushb(x);
+  	
+  }
+  fn tya(&mut self) {
+  	let y = self.y;
+  	self.a = y;
+  }
   
   fn step (&mut self, b: u8) {
     // instructions that just read
@@ -256,7 +499,7 @@ break flag in the status set to one.
       bvc; [0x50 => lr; 2],
       bvs; [0x70 => lr; 2],
       cmp; [
-        0xc9 => li;  2,
+        0xc9 => lim;  2,
         0xc5 => lz;  3,
         0xd5 => lzx; 4,
         0xcd => la;  4,
@@ -265,15 +508,15 @@ break flag in the status set to one.
         0xc1 => lix; 6,
         0xd1 => liy; 5],
       cpx; [
-        0xe0 => li; 2,
+        0xe0 => lim; 2,
         0xe4 => lz; 3,
         0xec => la; 4],
       cpy; [
-        0xc0 => li; 2,
+        0xc0 => lim; 2,
         0xc4 => lz; 3,
         0xcc => la; 4],
       eor; [
-        0x49 => li;  2,
+        0x49 => lim;  2,
         0x45 => lz;  3,
         0x55 => lzx; 4,
         0x4d => la;  4,
@@ -281,12 +524,8 @@ break flag in the status set to one.
         0x59 => lay; 4,
         0x41 => lix; 6,
         0x51 => liy; 5],
-      jmp; [
-        0x4c => la; 3,
-        0x6c => li; 3],
-      jsr; [0x20 => la; 6],
       lda; [
-        0xa9 => li;  2,
+        0xa9 => lim;  2,
         0xa5 => lz;  3,
         0xb5 => lzx; 4,
         0xad => la;  4,
@@ -295,19 +534,19 @@ break flag in the status set to one.
         0xa1 => lix; 6,
         0xb1 => liy; 5],
       ldx; [
-        0xa2 => li;  2,
+        0xa2 => lim;  2,
         0xa6 => lz;  3,
         0xb6 => lzy; 4,
         0xae => la;  4,
         0xbe => lay; 4],
       ldy; [
-        0xa0 => li;  2,
+        0xa0 => lim;  2,
         0xa4 => lz;  3,
         0xb4 => lzx; 4,
         0xac => la;  4,
         0xbc => lax; 4],
       ora; [
-        0x09 => li;  2,
+        0x09 => lim;  2,
         0x05 => lz;  3,
         0x15 => lzx; 4,
         0x0d => la;  4,
@@ -316,7 +555,7 @@ break flag in the status set to one.
         0x01 => lix; 6,
         0x11 => liy; 5],
       sbc; [
-        0xe9 => li;  2,
+        0xe9 => lim;  2,
         0xe5 => lz;  3,
         0xf5 => lzx; 4,
         0xed => la;  4,
@@ -327,7 +566,7 @@ break flag in the status set to one.
     });
 
     // instructions that read and write
-    match_write!(self, b, {
+    match_read_write!(self, b, {
       asl; [
         0x0a => sac = lac; 2,
         0x06 => sz = lz;   5,
@@ -361,31 +600,38 @@ break flag in the status set to one.
         0x66 => sz = lz;   5,
         0x76 => szx = lzx; 6,
         0x6e => sa = la;   6,
-        0x7e => sax = lax; 7],
+        0x7e => sax = lax; 7]
+    });
+
+    match_write!(self, b, {
       sta; [
-        0x85 => sz = lz;   3,
-        0x95 => szx = lzx; 4,
-        0x8d => sa = la;   4,
-        0x9d => sax = lax; 5,
-        0x99 => say = lay; 5,
-        0x81 => six = lix; 6,
-        0x91 => siy = liy; 6],
+        0x85 => sz;  3,
+        0x95 => szx; 4,
+        0x8d => sa;  4,
+        0x9d => sax; 5,
+        0x99 => say; 5,
+        0x81 => six; 6,
+        0x91 => siy; 6],
       stx; [
-        0x86 => sz = lz;   3,
-        0x96 => szy = lzy; 4,
-        0x8e => sa = la;   4],
+        0x86 => sz;  3,
+        0x96 => szy; 4,
+        0x8e => sa;  4],
       sty; [
-        0x84 => sz = lz;   3,
-        0x94 => szx = lzx; 4,
-        0x8c => sa = la;   4]
-      }
-    );
+        0x84 => sz;  3,
+        0x94 => szx; 4,
+        0x8c => sa;  4]
+    });
 
     // all other functions
     match b {
+      // jmp, jsr handle different types, so they are here
+      0x4c => { let addr = self.pc_bump_loadw(); self.jmp(addr); self.cycles += 3}
+      0x6c => { let addr = self.li(); self.jmp(addr); self.cycles += 3}
+      0x20 => { let addr = self.pc_bump_loadw(); self.jsr(addr); self.cycles += 6}
+
       0x00 => { self.brk(); self.cycles += 7}
       0x18 => { self.clc(); self.cycles += 2}
-      0xd8 => { self.cld(); self.cycles += 2}
+      0xd8 => { println!("cld"); self.cld(); self.cycles += 2}
       0x58 => { self.cli(); self.cycles += 2}
       0xb8 => { self.clv(); self.cycles += 2}
       0xca => { self.dex(); self.cycles += 2}
@@ -400,25 +646,27 @@ break flag in the status set to one.
       0x60 => { self.rts(); self.cycles += 6}
       0x38 => { self.sec(); self.cycles += 2}
       0xf8 => { self.sed(); self.cycles += 2}
-      0x78 => { self.sei(); self.cycles += 2}
+      0x78 => { println!("sei");self.sei(); self.cycles += 2}
       0xaa => { self.tax(); self.cycles += 2}
       0xa8 => { self.tay(); self.cycles += 2}
       0xba => { self.tsx(); self.cycles += 2}
       0x8a => { self.txa(); self.cycles += 2}
-      0x9a => { self.txs(); self.cycles += 2}
+      0x9a => { println!("txs");self.txs(); self.cycles += 2}
       0x98 => { self.tya(); self.cycles += 2}
       code => panic!("unknown opcode {}", code)
     }
   }
   
   pub fn reset(&mut self) {
-  	self.pc = RESET_ADDRESS
+  	self.pc = self.loadw(RESET_ADDRESS)
   }
 
   pub fn run(&mut self) {
   	loop {
+  	  self.print_regs();
+  	  let op = self.pc_bump_loadb();
       // each step of the cpu takes a certain number of cycles
-      self.step(0);
+      self.step(op);
 
       // update the sounds being played
       self.memory.apu.step(self.cycles);
@@ -437,9 +685,497 @@ break flag in the status set to one.
 
   // dumps the current state of the cpu registers
   fn print_regs(&mut self) {
-  	println!("a: {} x: {} y: {} s: {} flags: {} pc: {}", self.a, self.x, self.y, self.s, self.flags, self.pc)
+    let pc = self.pc;
+    let op = self.loadb(pc);
+  	println!("a: {} x: {} y: {} s: {} flags: {} pc: {} op: {}", self.a, self.x, self.y, self.s, self.flags, self.pc, op)
   }
 
   pub fn run_nmi(&mut self) {}
   pub fn run_irq(&mut self) {}
+}
+
+#[cfg(test)]
+mod test {
+  use super::*;
+  use rom::Rom;
+  use apu::Apu;
+  use ppu::Ppu;
+  use input::Input;
+  use memory::Mem;
+
+  macro_rules! check {
+  ($this:ident, $flag:ident, $expected:ident, $msg:expr) => ( assert!(($this.flags & $flag == $flag) == $expected, $msg);)
+  }
+  macro_rules! carry {
+  ($this:ident, $expected:ident) => (
+  	check!(
+  	  $this,
+  	  CARRY_FLAG,
+  	  $expected,
+  	  if $expected {"carry was not set"}
+  	     else {"carry was set"});
+  )}
+  macro_rules! overflow {
+    ($this:ident, $expected:ident) => (
+    check!(
+      $this,
+      OVERFLOW_FLAG,
+      $expected,
+      if $expected {"overflow was not set"}
+         else {"overflow was set"}
+    )
+  )}
+  macro_rules! negative {
+    ($this:ident, $expected:ident) => (
+    check!(
+      $this,
+      NEGATIVE_FLAG,
+      $expected,
+      if $expected {"negative was not set"}
+         else {"negative was set"}
+    )
+  )}
+  macro_rules! zero {
+    ($this:ident, $expected:ident) => (
+    check!(
+      $this,
+      ZERO_FLAG,
+      $expected,
+      if $expected {"zero was not set"}
+         else {"zero was set"}
+    )
+  )}
+  macro_rules! brk {
+    ($this:ident, $expected:ident) => (
+    check!(
+      $this,
+      BREAK_FLAG,
+      $expected,
+      if $expected {"break was not set"}
+         else {"break was set"}
+    )
+  )}
+
+  fn fake_cpu() -> Cpu {
+    let rom = Rom::new_empty();
+    let input = Input::new();
+    let apu = Apu::new();
+    let ppu = Ppu::new();
+    let memory = Mem::new(rom, input, apu, ppu);
+    Cpu::new(memory)
+  }
+  #[test]
+  fn adc() {
+  	let cpu = &mut fake_cpu();
+  	cpu.adc(0);
+  	assert!(cpu.a == 0, "adding zero works");
+  	zero!(cpu, true);
+
+    cpu.a = 0;
+  	cpu.adc(1);
+  	assert!(cpu.a == 1, "adding does not not work");
+  	carry!(cpu, false);
+  	overflow!(cpu, false);
+  	negative!(cpu, false);
+
+    cpu.a = 1;
+  	cpu.adc(252);
+  	assert!(cpu.a == 253, "adding a large number works");
+  	negative!(cpu, true);
+
+  	cpu.a = 1;
+  	cpu.adc(0xff);
+  	assert!(cpu.a == 0, "carrying over addition does not work");
+  	carry!(cpu, true);
+  	cpu.adc(0);
+  	assert!(cpu.a == 1, "the acrried value was not added in correctly");
+
+  	assert!(false, "overflow flag is not implemented");
+  }
+  #[test]
+  fn and() {
+    let cpu = &mut fake_cpu();
+    cpu.and(1);
+    assert!(cpu.a == 0, "bitwise comparision was sucessfull");
+    negative!(cpu, false);
+    zero!(cpu, true);
+
+    cpu.a = 0xff;
+    cpu.and(0xff);
+    assert!(cpu.a == 0xff, "bitwise comparision was sucessfull");
+    negative!(cpu, true);
+    zero!(cpu, false);
+  }
+  #[test]
+  fn asl() {
+  	let cpu = &mut fake_cpu();
+  	cpu.asl(0);
+  	zero!(cpu, true);
+  	assert!(cpu.asl(1) == 2, "left shift was unsucessfull");
+  	zero!(cpu, false);
+  	negative!(cpu, false);
+  	let res = cpu.asl(0xff);
+  	assert!(res == 0xfe, "left shift was unsucessful {}", res);
+    carry!(cpu, true);
+    negative!(cpu, true);
+  }
+  #[test]
+  fn bcc() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.bcc(10);
+    assert!(cpu.pc == 10, "should have branched");
+
+    cpu.set_flag(CARRY_FLAG, true);
+    cpu.pc = 0;
+    cpu.bcc(10);
+    assert!(cpu.pc == 0, "should not have branched");
+  }
+  #[test]
+  fn bcs() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.bcs(10);
+    assert!(cpu.pc == 0, "should not have branched");
+
+    cpu.set_flag(CARRY_FLAG, true);
+    cpu.bcs(10);
+    assert!(cpu.pc == 10, "should have branched");
+  }
+  #[test]
+  fn beq() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.beq(10);
+    assert!(cpu.pc == 0, "should not have branched");
+
+    cpu.set_flag(ZERO_FLAG, true);
+    cpu.beq(10);
+    assert!(cpu.pc == 10, "should have branched");
+  }
+  #[test]
+  fn bit() {
+    let cpu = &mut fake_cpu();
+    cpu.a = 0xff;
+    cpu.bit(0);
+    zero!(cpu, true);
+    overflow!(cpu, false);
+    negative!(cpu, false);
+
+    cpu.bit(0xff);
+    zero!(cpu, false);
+    overflow!(cpu, true);
+    negative!(cpu, true);
+
+  }
+  #[test]
+  fn bmi() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.bmi(10);
+    assert!(cpu.pc == 0, "should not have branched");
+
+    cpu.set_flag(NEGATIVE_FLAG, true);
+    cpu.bmi(10);
+    assert!(cpu.pc == 10, "should have branched");
+  }
+  #[test]
+  fn bne() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.bne(10);
+    assert!(cpu.pc == 10, "should have branched");
+
+    cpu.pc = 0;
+    cpu.set_flag(ZERO_FLAG, true);
+    cpu.bne(10);
+    assert!(cpu.pc == 0, "should not have branched");
+  }
+  #[test]
+  fn bpl() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.bpl(10);
+    assert!(cpu.pc == 0, "should not have branched");
+
+    cpu.pc = 0;
+    cpu.set_flag(ZERO_FLAG, true);
+    cpu.bpl(10);
+    assert!(cpu.pc == 10, "should have branched");
+  }
+  #[test]
+  fn brk() {
+    let cpu = &mut fake_cpu();
+    cpu.writew(BRK_ADDRESS, 0xcafe);
+
+    cpu.brk();
+    assert!(cpu.pc == 0xcafe, "break address was not loaded correctly {}", cpu.pc);
+    brk!(cpu, true);
+    
+  }
+  #[test]
+  fn bvc() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.bvc(10);
+    assert!(cpu.pc == 10, "should have branched");
+
+    cpu.pc = 0;
+    cpu.set_flag(OVERFLOW_FLAG, true);
+    cpu.bvc(10);
+    assert!(cpu.pc == 0, "should not have branched");
+  }
+  #[test]
+  fn bvs() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.bvs(10);
+    assert!(cpu.pc == 0, "should not have branched");
+
+    cpu.pc = 0;
+    cpu.set_flag(OVERFLOW_FLAG, true);
+    cpu.bvs(10);
+    assert!(cpu.pc == 10, "should have branched");
+  }
+  #[test]
+  fn clc() {
+    let cpu = &mut fake_cpu();
+    cpu.set_flag(CARRY_FLAG, true);
+    cpu.clc();
+    assert!(!cpu.get_flag(CARRY_FLAG), "should have been cleared");
+  }
+  #[test]
+  fn cld() {
+    let cpu = &mut fake_cpu();
+    cpu.set_flag(DECIMAL_FLAG, true);
+    cpu.cld();
+    assert!(!cpu.get_flag(DECIMAL_FLAG), "should have been cleared");
+  }
+  #[test]
+  fn cli() {
+    let cpu = &mut fake_cpu();
+    cpu.set_flag(IRQ_FLAG, true);
+    cpu.cli();
+    assert!(!cpu.get_flag(IRQ_FLAG), "should have been cleared");
+  }
+  #[test]
+  fn clv() {
+    let cpu = &mut fake_cpu();
+    cpu.set_flag(OVERFLOW_FLAG, true);
+    cpu.clv();
+    assert!(!cpu.get_flag(OVERFLOW_FLAG), "should have been cleared");
+  }
+  #[test]
+  fn _cmp() {
+    let cpu = &mut fake_cpu();
+    cpu._cmp(1,1);
+    carry!(cpu, true);
+    zero!(cpu, true);
+    negative!(cpu, false);
+
+    cpu._cmp(0xff, 0);
+    negative!(cpu, true);
+  }
+  #[test]
+  fn dec() {
+    let cpu = &mut fake_cpu();
+    cpu.dec(1);
+    zero!(cpu, true);
+    negative!(cpu, false);
+    cpu.dec(0xff);
+    zero!(cpu, false);
+    negative!(cpu, true);
+  }
+  #[test]
+  fn eor() {
+    let cpu = &mut fake_cpu();
+    cpu.a = 0;
+    cpu.eor(0xff);
+    negative!(cpu, true);
+    zero!(cpu, false);
+
+    cpu.eor(0);
+    negative!(cpu, false);
+    zero!(cpu, true);
+  }
+  #[test]
+  fn inc() {
+    let cpu = &mut fake_cpu();
+    assert!(cpu.inc(1) == 2, "inc was incorrect");
+    negative!(cpu, false);
+    zero!(cpu, false);
+    assert!(cpu.inc(0xfe) == 0xff, "inc was incorrect");
+    negative!(cpu, true);
+    zero!(cpu, false);
+  }
+  #[test]
+  fn jmp() {
+    let cpu = &mut fake_cpu();
+    cpu.jmp(0xcafe);
+    assert!(cpu.pc == 0xcafe, "jmp didn't move the pc");
+  }
+  #[test]
+  fn jsr() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 10;
+    cpu.jsr(0xcafe);
+    assert!(cpu.pc == 0xcafe, "jmp didn't move the pc");
+    cpu.s += 2;
+    assert!(cpu.peekw() == 9, "pc was not pushed correctly {}", cpu.peekw());
+  }
+  #[test]
+  fn lda() {
+    let cpu = &mut fake_cpu();
+    cpu.lda(10);
+    assert!(cpu.a == 10, "a was not loaded correctly");
+  }
+  #[test]
+  fn ldx() {
+    let cpu = &mut fake_cpu();
+    cpu.ldx(10);
+    assert!(cpu.x == 10, "x was not loaded correctly");
+  }
+  #[test]
+  fn ldy() {
+    let cpu = &mut fake_cpu();
+    cpu.ldy(10);
+    assert!(cpu.y == 10, "y was not loaded correctly");
+  }
+  #[test]
+  fn lsr() {
+  	let cpu = &mut fake_cpu();
+  	assert!(cpu.lsr(1) == 0, "right shift was unsucessfull");
+  	zero!(cpu, true);
+  	carry!(cpu, true);
+    assert!(cpu.lsr(2) == 1, "right shift was unsucessfull");
+    zero!(cpu, false);
+    carry!(cpu, false);
+  }
+  #[test]
+  fn ora() {
+    let cpu = &mut fake_cpu();
+    cpu.a = 0;
+    cpu.ora(0);
+    zero!(cpu, true);
+    negative!(cpu, false);
+    cpu.ora(0xff);
+    zero!(cpu, false);
+    negative!(cpu, true);
+  }
+  #[test]
+  fn pha() {
+    let cpu = &mut fake_cpu();
+    cpu.a = 123;
+    cpu.pha();
+    cpu.s += 1;
+  	assert!(cpu.peekb() == 123, "a was not pushed correctly {}", cpu.peekb());
+  }
+  #[test]
+  fn php() {
+    let cpu = &mut fake_cpu();
+    cpu.flags = 123;
+    cpu.php();
+    cpu.s += 1;
+  	assert!(cpu.peekb() == 123, "flags was not pushed correctly {}", cpu.peekb());
+  }
+  #[test]
+  fn pla() {
+    let cpu = &mut fake_cpu();
+    cpu.a = 0;
+    cpu.pushb(123);
+    cpu.pla();
+  	assert!(cpu.a == 123, "a was not pulled correctly {}", cpu.a);
+  }
+  #[test]
+  fn plp() {
+    let cpu = &mut fake_cpu();
+    cpu.flags = 0;
+    cpu.pushb(123);
+    cpu.plp();
+  	assert!(cpu.flags == 123, "flags was not pulled correctly {}", cpu.flags);
+  }
+  #[test]
+  fn rol() {
+  	let cpu = &mut fake_cpu();
+  	assert!(cpu.rol(0xff) == 0xfe, "rotate was incorrect");
+  	carry!(cpu, true);
+  	zero!(cpu, false);
+  	assert!(cpu.rol(0) == 1, "rotate didn't carry");
+  }
+  #[test]
+  fn ror() {
+  	let cpu = &mut fake_cpu();
+  	assert!(cpu.ror(0xff) == 0x7f, "rotate was incorrect");
+  	carry!(cpu, true);
+  	zero!(cpu, false);
+  	assert!(cpu.ror(0) == 0x80, "rotate didn't carry");
+  }
+  #[test]
+  fn rti() {
+  	let cpu = &mut fake_cpu();
+  	cpu.pushw(0xcafe);
+  	cpu.pushb(12);
+  	cpu.rti();
+  	assert!(cpu.pc == 0xcafe, "pc was pulled incorrectly {}", cpu.pc);
+  	assert!(cpu.flags == 12, "flags was pulled incorrectly {}", cpu.flags);
+  }
+  #[test]
+  fn rts() {
+  	let cpu = &mut fake_cpu();
+  	cpu.pushw(0xcafe);
+  	cpu.rts();
+  	assert!(cpu.pc == 0xcafe - 1, "pc was pulled incorrectly {}", cpu.pc);
+  }
+  #[test]
+  fn sbc() {
+  	let cpu = &mut fake_cpu();
+  	cpu.a = 1;
+  	cpu.sbc(1);
+  	zero!(cpu, true);
+
+  	cpu.a = 0xff;
+  	cpu.sbc(0);
+  	negative!(cpu, true);
+  	carry!(cpu, true);
+  	assert!(false, "overflow flag is not implemented");
+  }
+  #[test]
+  fn sec() {
+    let cpu = &mut fake_cpu();
+    cpu.set_flag(CARRY_FLAG, false);
+    cpu.sec();
+    assert!(cpu.get_flag(CARRY_FLAG), "should have been set");
+  }
+  #[test]
+  fn sed() {
+    let cpu = &mut fake_cpu();
+    cpu.set_flag(DECIMAL_FLAG, false);
+    cpu.sed();
+    assert!(cpu.get_flag(DECIMAL_FLAG), "should have been set");
+  }
+  #[test]
+  fn sei() {
+    let cpu = &mut fake_cpu();
+    cpu.set_flag(IRQ_FLAG, false);
+    cpu.sei();
+    assert!(cpu.get_flag(IRQ_FLAG), "should have been set");
+  }
+  #[test]
+  fn sta() {}
+  #[test]
+  fn stx() {}
+  #[test]
+  fn sty() {}
+  #[test]
+  fn tax() {}
+  #[test]
+  fn tay() {}
+  #[test]
+  fn tsx() {}
+  #[test]
+  fn txa() {}
+  #[test]
+  fn txs() {}
+  #[test]
+  fn tya() {}
 }
