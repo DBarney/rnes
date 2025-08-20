@@ -120,13 +120,6 @@ impl Cpu {
   fn writew(&mut self, addr: u16, val: u16) {
     self.memory.writew(addr, val)
   }
-
-  fn loadw_zp(&mut self, addr: u8) -> u16 {
-  	self.loadw(addr as u16)
-  }
-  fn writew_zp(&mut self, addr: u8, val: u16) {
-  	self.writew(addr as u16, val)
-  }
   
   // a little more complex
   fn pc_bump_loadb(&mut self) -> u8 {
@@ -149,15 +142,14 @@ impl Cpu {
   fn lz(&mut self) -> u8 { let addr = self.pc_bump_loadb() as u16; self.loadb(addr) }
   fn sz(&mut self, val: u8) { let addr = self.pc_bump_loadb() as u16; self.writeb(addr as u16, val) }
   
-  fn lzx(&mut self) -> u8 { let addr = self.pc_bump_loadb() + self.x; self.loadb(addr as u16) }
-  fn szx(&mut self, val: u8) { let addr = self.pc_bump_loadb() + self.x; self.writeb(addr as u16, val) }
+  fn lzx(&mut self) -> u8 { let addr = self.pc_bump_loadb() as u16 + self.x as u16; self.loadb(addr & 0xff) }
+  fn szx(&mut self, val: u8) { let addr = self.pc_bump_loadb() as u16 + self.x as u16; self.writeb(addr & 0xff, val) }
   
-  fn lzy(&mut self) -> u8 { let addr = self.pc_bump_loadb() + self.y; self.loadb(addr as u16) }
-  fn szy(&mut self, val: u8) { let addr = self.pc_bump_loadb() + self.y; self.writeb(addr as u16, val) }
+  fn lzy(&mut self) -> u8 { let addr = self.pc_bump_loadb() as u16 + self.y as u16; self.loadb(addr & 0xff) }
+  fn szy(&mut self, val: u8) { let addr = self.pc_bump_loadb() as u16 + self.y as u16; self.writeb(addr & 0xff, val) }
 
   // only used by branch instructions.
   fn lr(&mut self) -> u8 { self.pc_bump_loadb() } //TODO: fix this
-  fn sr(&mut self, val: u8) { let addr = self.pc + self.pc_bump_loadb() as u16; self.writeb(addr, val) }
   
   fn la(&mut self) -> u8 { let addr = self.pc_bump_loadw(); self.loadb(addr) }
   fn sa(&mut self, val: u8) { let addr = self.pc_bump_loadw(); self.writeb(addr, val) }
@@ -169,16 +161,16 @@ impl Cpu {
   fn say(&mut self, val: u8) { let addr = self.pc_bump_loadw() + self.y as u16; self.writeb(addr, val) }
 
   // only used by jmp
-  fn li(&mut self) -> u16 { let addr = self.pc_bump_loadw(); self.loadw(addr) }
+  fn li(&mut self) -> u16 { self.pc_bump_loadw() }
   // no store needed
 
   // double check the as u8 as u16 stuff
-  fn _ix(&mut self) -> u8 { let addr = self.x + self.pc_bump_loadb(); self.loadw_zp(addr) as u8}
-  fn lix(&mut self) -> u8 { let addr = self._ix(); self.loadb(addr as u16) }
+  fn _ix(&mut self) -> u16 { let addr = self.x as u16 + self.pc_bump_loadb() as u16; self.loadw(addr & 0xff) }
+  fn lix(&mut self) -> u8 { let addr = self._ix(); self.loadb(addr) }
   fn six(&mut self, val: u8) { let addr = self._ix(); self.writeb(addr as u16, val) }
 
-  fn _iy(&mut self) -> u8 { let addr = self.pc_bump_loadb(); self.y + self.loadw_zp(addr) as u8 }
-  fn liy(&mut self) -> u8 { let addr = self._iy(); self.loadb(addr as u16) }
+  fn _iy(&mut self) -> u16 { let addr = self.pc_bump_loadb(); self.y as u16 + self.loadw(addr as u16) }
+  fn liy(&mut self) -> u8 { let addr = self._iy(); self.loadb(addr) }
   fn siy(&mut self, val: u8) { let addr = self._iy(); self.writeb(addr as u16, val) }
 
   // stack operations
@@ -217,7 +209,7 @@ impl Cpu {
   // instruction helpers
   fn setzn(&mut self, val: u8) {
     self.set_flag(ZERO_FLAG, val == 0);
-    self.set_flag(NEGATIVE_FLAG, val > 0x80);
+    self.set_flag(NEGATIVE_FLAG, (val & 0x80) != 0);
   }
 
   // instruction implementation
@@ -229,6 +221,9 @@ impl Cpu {
   	}
   	self.set_flag(CARRY_FLAG, res & 0x100 == 0x100);
   	// don't know about the overflow flag
+    let res = res as u8;
+  	let a = self.a;
+  	self.set_flag(OVERFLOW_FLAG, (a ^ val) & 0x80 == 0 && (a ^ res) & 0x80 == 0x80);
   	self.a = res as u8;
   	self.setzn(res as u8)
   }
@@ -243,19 +238,24 @@ impl Cpu {
     self.setzn(res as u8);
     res as u8
   }
+  fn branch(&mut self, val: u8) {
+    let neg = val as i8;
+  	let pc = self.pc as i32 + neg as i32;
+  	self.pc = pc as u16;
+  }
   fn bcc(&mut self, val: u8) {
   	if !self.get_flag(CARRY_FLAG) {
-  		self.pc += val as u16
+  		self.branch(val);
   	}
   }
   fn bcs(&mut self, val: u8) {
   	if self.get_flag(CARRY_FLAG) {
-  		self.pc += val as u16
+  		self.branch(val);
   	}
   }
   fn beq(&mut self, val: u8) {
   	if self.get_flag(ZERO_FLAG) {
-  		self.pc += val as u16
+  		self.branch(val);
   	}
   }
   fn bit(&mut self, val: u8) {
@@ -266,17 +266,17 @@ impl Cpu {
   }
   fn bmi(&mut self, val: u8) {
     if self.get_flag(NEGATIVE_FLAG) {
-      self.pc += val as u16
+      self.branch(val);
     }
   }
   fn bne(&mut self, val: u8) {
     if !self.get_flag(ZERO_FLAG) {
-      self.pc += val as u16
+      self.branch(val);
     }
   }
   fn bpl(&mut self, val: u8) {
-    if self.get_flag(ZERO_FLAG) {
-      self.pc += val as u16
+    if !self.get_flag(NEGATIVE_FLAG) {
+      self.branch(val);
     }
   }
   fn brk(&mut self) {
@@ -291,12 +291,12 @@ impl Cpu {
   }
   fn bvc(&mut self, val: u8) {
   	if !self.get_flag(OVERFLOW_FLAG) {
-  		self.pc += val as u16
+  		self.branch(val);
   	}
   }
   fn bvs(&mut self, val: u8) {
   	if self.get_flag(OVERFLOW_FLAG) {
-  		self.pc += val as u16
+  		self.branch(val);
   	}
   }
   fn clc(&mut self) { self.set_flag(CARRY_FLAG, false) }
@@ -418,7 +418,7 @@ impl Cpu {
     self.pc = self.popw();
   }
   fn rts(&mut self) {
-  	self.pc = self.popw() - 1;
+  	self.pc = self.popw();
   }
   fn sbc(&mut self, val: u8) {
     let mut res = self.a - val;
@@ -427,6 +427,8 @@ impl Cpu {
     }
     self.set_flag(CARRY_FLAG, res & 0x100 == 0 );
     // don't know about the overflow flag
+    let a = self.a;
+    self.set_flag(OVERFLOW_FLAG, (a ^ res) & 0x80 != 0 && (a ^ val) & 0x80 == 0x80);
     self.a = res;
     self.setzn(res);
   }
@@ -625,34 +627,34 @@ impl Cpu {
     // all other functions
     match b {
       // jmp, jsr handle different types, so they are here
-      0x4c => { let addr = self.pc_bump_loadw(); self.jmp(addr); self.cycles += 3}
-      0x6c => { let addr = self.li(); self.jmp(addr); self.cycles += 3}
-      0x20 => { let addr = self.pc_bump_loadw(); self.jsr(addr); self.cycles += 6}
+      0x4c => { println!("jmp"); let addr = self.pc_bump_loadw(); self.jmp(addr); self.cycles += 3}
+      0x6c => { println!("jmp"); let addr = self.li(); self.jmp(addr); self.cycles += 3}
+      0x20 => { println!("jsr"); let addr = self.pc_bump_loadw(); self.jsr(addr); self.cycles += 6}
 
-      0x00 => { self.brk(); self.cycles += 7}
-      0x18 => { self.clc(); self.cycles += 2}
+      0x00 => { println!("brk"); self.brk(); self.cycles += 7}
+      0x18 => { println!("clc"); self.clc(); self.cycles += 2}
       0xd8 => { println!("cld"); self.cld(); self.cycles += 2}
-      0x58 => { self.cli(); self.cycles += 2}
-      0xb8 => { self.clv(); self.cycles += 2}
-      0xca => { self.dex(); self.cycles += 2}
-      0x88 => { self.dey(); self.cycles += 2}
-      0x38 => { self.inx(); self.cycles += 2}
-      0xc8 => { self.iny(); self.cycles += 2}
-      0x48 => { self.pha(); self.cycles += 3}
-      0x08 => { self.php(); self.cycles += 3}
-      0x68 => { self.pla(); self.cycles += 4}
-      0x28 => { self.plp(); self.cycles += 4}
-      0x40 => { self.rti(); self.cycles += 6}
-      0x60 => { self.rts(); self.cycles += 6}
-      0x38 => { self.sec(); self.cycles += 2}
-      0xf8 => { self.sed(); self.cycles += 2}
+      0x58 => { println!("cli"); self.cli(); self.cycles += 2}
+      0xb8 => { println!("clv"); self.clv(); self.cycles += 2}
+      0xca => { println!("dex"); self.dex(); self.cycles += 2}
+      0x88 => { println!("dey"); self.dey(); self.cycles += 2}
+      0x38 => { println!("inx"); self.inx(); self.cycles += 2}
+      0xc8 => { println!("iny"); self.iny(); self.cycles += 2}
+      0x48 => { println!("pha"); self.pha(); self.cycles += 3}
+      0x08 => { println!("php"); self.php(); self.cycles += 3}
+      0x68 => { println!("pla"); self.pla(); self.cycles += 4}
+      0x28 => { println!("plp"); self.plp(); self.cycles += 4}
+      0x40 => { println!("rti"); self.rti(); self.cycles += 6}
+      0x60 => { println!("rts"); self.rts(); self.cycles += 6}
+      0x38 => { println!("sec"); self.sec(); self.cycles += 2}
+      0xf8 => { println!("sed"); self.sed(); self.cycles += 2}
       0x78 => { println!("sei");self.sei(); self.cycles += 2}
-      0xaa => { self.tax(); self.cycles += 2}
-      0xa8 => { self.tay(); self.cycles += 2}
-      0xba => { self.tsx(); self.cycles += 2}
-      0x8a => { self.txa(); self.cycles += 2}
+      0xaa => { println!("tax"); self.tax(); self.cycles += 2}
+      0xa8 => { println!("tay"); self.tay(); self.cycles += 2}
+      0xba => { println!("tsx"); self.tsx(); self.cycles += 2}
+      0x8a => { println!("sxa"); self.txa(); self.cycles += 2}
       0x9a => { println!("txs");self.txs(); self.cycles += 2}
-      0x98 => { self.tya(); self.cycles += 2}
+      0x98 => { println!("tya"); self.tya(); self.cycles += 2}
       code => panic!("unknown opcode {}", code)
     }
   }
@@ -687,7 +689,27 @@ impl Cpu {
   fn print_regs(&mut self) {
     let pc = self.pc;
     let op = self.loadb(pc);
-  	println!("a: {} x: {} y: {} s: {} flags: {} pc: {} op: {}", self.a, self.x, self.y, self.s, self.flags, self.pc, op)
+    let ca = if self.get_flag(CARRY_FLAG) {"U"} else {"-"};
+    let ze = if self.get_flag(ZERO_FLAG) {"U"} else {"-"};
+    let ir = if self.get_flag(IRQ_FLAG) {"U"} else {"-"};
+    let de = if self.get_flag(DECIMAL_FLAG) {"U"} else {"-"};
+    let br = if self.get_flag(BREAK_FLAG) {"U"} else {"-"};
+    let ov = if self.get_flag(OVERFLOW_FLAG) {"U"} else {"-"};
+    let ne = if self.get_flag(NEGATIVE_FLAG) {"U"} else {"-"};
+  	println!("a: {} x: {} y: {} s: {} flags: {}{}{}{}{}{}{} pc: {} op: {}",
+  	  self.a,
+  	  self.x,
+  	  self.y,
+  	  self.s,
+  	  ca,
+  	  ze,
+  	  ir,
+  	  de,
+  	  br,
+  	  ov,
+  	  ne,
+  	  self.pc,
+  	  op)
   }
 
   pub fn run_nmi(&mut self) {}
@@ -702,6 +724,10 @@ mod test {
   use ppu::Ppu;
   use input::Input;
   use memory::Mem;
+  use mapper;
+
+  use std::cell::RefCell;
+  use std::rc::Rc;
 
   macro_rules! check {
   ($this:ident, $flag:ident, $expected:ident, $msg:expr) => ( assert!(($this.flags & $flag == $flag) == $expected, $msg);)
@@ -758,12 +784,152 @@ mod test {
 
   fn fake_cpu() -> Cpu {
     let rom = Rom::new_empty();
+    let mapper = mapper::new_mapper(rom);
+    let mapper = Rc::new(RefCell::new(mapper));
     let input = Input::new();
     let apu = Apu::new();
-    let ppu = Ppu::new();
-    let memory = Mem::new(rom, input, apu, ppu);
+    let ppu = Ppu::new(mapper.clone());
+    let memory = Mem::new(mapper, input, apu, ppu);
     Cpu::new(memory)
   }
+  #[test]
+  fn lac() {
+    let cpu = &mut fake_cpu();
+    cpu.a = 10;
+    assert!(cpu.lac() == 10, "value was not loaded from accumulator");
+  }
+  #[test]
+  fn lim() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.writeb(0, 123);
+    let res = cpu.lim();
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    assert!(res == 123, "byte was not read correctly");
+  }
+  #[test]
+  fn lz() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.writeb(0, 123);
+    cpu.sz(234);
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    cpu.pc = 0;
+    let res = cpu.lz();
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    assert!(res == 234, "byte was not read correctly {}", res)
+  }
+  #[test]
+  fn lzx() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.writeb(0, 0x80);
+    cpu.x = 0xff;
+    cpu.szx(234);
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    cpu.pc = 0;
+    let res = cpu.lzx();
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    assert!(res == 234, "byte was not read correctly {}", res);
+  }
+  #[test]
+  fn lzy() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.writeb(0, 0x80);
+    cpu.y = 0xff;
+    cpu.szy(234);
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    cpu.pc = 0;
+    let res = cpu.lzy();
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    assert!(res == 234, "byte was not read correctly {}", res);
+  }
+  #[test]
+  fn lr() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.writeb(0, 0x80);
+    let res = cpu.lr();
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    assert!(res == 0x80, "byte was not read correctly {}", res);
+  }
+  #[test]
+  fn la() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.writew(0, 0xcafe);
+    cpu.sa(234);
+    assert!(cpu.pc == 2, "pc was not incremented correctly");
+    cpu.pc = 0;
+    let res = cpu.la();
+    assert!(cpu.pc == 2, "pc was not incremented correctly");
+    assert!(res == 234, "byte was not read correctly {}", res);
+  }
+  #[test]
+  fn lax() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.x = 1;
+    cpu.writew(0, 0xcafe);
+    cpu.sax(234);
+    assert!(cpu.pc == 2, "pc was not incremented correctly");
+    cpu.pc = 0;
+    let res = cpu.lax();
+    assert!(cpu.pc == 2, "pc was not incremented correctly");
+    assert!(res == 234, "byte was not read correctly {}", res);
+  }
+  #[test]
+  fn lay() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.y = 1;
+    cpu.writew(0, 0xcafe);
+    cpu.say(234);
+    assert!(cpu.pc == 2, "pc was not incremented correctly");
+    cpu.pc = 0;
+    let res = cpu.lay();
+    assert!(cpu.pc == 2, "pc was not incremented correctly");
+    assert!(res == 234, "byte was not read correctly {}", res);
+  }
+  #[test]
+  fn li() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.writew(0, 0xcafe);
+    let res = cpu.li();
+    assert!(cpu.pc == 2, "pc was not incremented correctly");
+    assert!(res == 0xcafe, "byte was not read correctly {}", res);
+  }
+  #[test]
+  fn lix() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.x = 0xff;
+    cpu.writeb(0, 0x77);
+    cpu.writeb(0x76, 123);
+    cpu.six(0xfe);
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    cpu.pc = 0;
+    let res = cpu.lix();
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    assert!(res == 0xfe, "byte was not read correctly {}", res);
+  }
+  #[test]
+  fn liy() {
+    let cpu = &mut fake_cpu();
+    cpu.pc = 0;
+    cpu.y = 0xff;
+    cpu.writeb(0, 0x77);
+    cpu.writeb(0x77, 123);
+    cpu.siy(0xfe);
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    cpu.pc = 0;
+    let res = cpu.liy();
+    assert!(cpu.pc == 1, "pc was not incremented correctly");
+    assert!(res == 0xfe, "byte was not read correctly {}", res);
+  }
+
   #[test]
   fn adc() {
   	let cpu = &mut fake_cpu();
@@ -825,6 +991,10 @@ mod test {
     cpu.pc = 0;
     cpu.bcc(10);
     assert!(cpu.pc == 10, "should have branched");
+    
+    cpu.pc = 0xff;
+    cpu.bcc(0xff); // 0xff is -1
+    assert!(cpu.pc == 0xfe, "should have branched backwards {}", cpu.pc);
 
     cpu.set_flag(CARRY_FLAG, true);
     cpu.pc = 0;
@@ -895,13 +1065,14 @@ mod test {
   fn bpl() {
     let cpu = &mut fake_cpu();
     cpu.pc = 0;
-    cpu.bpl(10);
-    assert!(cpu.pc == 0, "should not have branched");
-
-    cpu.pc = 0;
-    cpu.set_flag(ZERO_FLAG, true);
+    cpu.set_flag(NEGATIVE_FLAG, false);
     cpu.bpl(10);
     assert!(cpu.pc == 10, "should have branched");
+
+    cpu.pc = 0;
+    cpu.set_flag(NEGATIVE_FLAG, true);
+    cpu.bpl(10);
+    assert!(cpu.pc == 0, "should not have branched");
   }
   #[test]
   fn brk() {
@@ -1124,7 +1295,7 @@ mod test {
   	let cpu = &mut fake_cpu();
   	cpu.pushw(0xcafe);
   	cpu.rts();
-  	assert!(cpu.pc == 0xcafe - 1, "pc was pulled incorrectly {}", cpu.pc);
+  	assert!(cpu.pc == 0xcafe, "pc was pulled incorrectly {}", cpu.pc);
   }
   #[test]
   fn sbc() {

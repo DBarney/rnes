@@ -10,9 +10,9 @@ pub trait Mapper {
   fn chr_writeb(&mut self, addr: u16, val: u8);
 }
 
-pub fn new_mapper(rom: rom::Rom) -> Box<Mapper> {
+pub fn new_mapper(rom: rom::Rom) -> Box<Mapper+Send> {
   match rom.mapper() {
-    0 => Box::new(nrom::Nrom::new(rom)) as Box<Mapper>,
+    0 => Box::new(nrom::Nrom::new(rom)) as Box<Mapper+Send>,
     i => panic!("unknown mapper type {}", i)
   }
 }

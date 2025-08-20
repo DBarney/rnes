@@ -1,8 +1,10 @@
 use apu::Apu;
 use ppu::Ppu;
 use input::Input;
-use rom::Rom;
-use mapper;
+use mapper::Mapper;
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /*
 Memory Layout:
@@ -79,7 +81,7 @@ impl Memory for Ram {
 
 pub struct Mem {
   ram: Ram,
-  mapper: Box<mapper::Mapper>,
+  mapper: Rc<RefCell<Box<Mapper+Send>>>,
   input: Input,
   
   pub apu: Apu,
@@ -87,12 +89,12 @@ pub struct Mem {
 }
 
 impl Mem {
-  pub fn new(rom: Rom, input: Input, apu: Apu, ppu: Ppu) -> Mem {
+  pub fn new(mapper: Rc<RefCell<Box<Mapper+Send>>>, input: Input, apu: Apu, ppu: Ppu) -> Mem {
     Mem{
       ram: Ram{
       	ram: [0; 0x800],
       },
-      mapper: mapper::new_mapper(rom),
+      mapper: mapper,
       input: input,
       apu: apu,
       ppu: ppu,
@@ -112,7 +114,8 @@ impl Memory for Mem {
     } else if addr < 0x6000 {
       0
     } else {
-      self.mapper.prg_loadb(addr)
+      let mut mapper = self.mapper.borrow_mut();
+      mapper.prg_loadb(addr)
     }
   }
   fn writeb(&mut self, addr: u16, val: u8) {
@@ -127,7 +130,8 @@ impl Memory for Mem {
     } else if addr < 0x6000 {
 	  // do nothing?
     } else {
-      self.mapper.prg_writeb(addr, val)
+      let mut mapper = self.mapper.borrow_mut();
+      mapper.prg_writeb(addr, val)
     }
   }
 }
